@@ -143,18 +143,19 @@ describe('Source-level guard: terminal-agent', () => {
   });
 
   test('lazy spawn: claude PTY is spawned in message handler, not on upgrade', () => {
-    // The whole point of lazy-spawn (codex finding #8) is that the WS
-    // upgrade itself does NOT call spawnClaude. Spawn happens on first
-    // message frame.
-    const upgradeBlock = AGENT_SRC.slice(
-      AGENT_SRC.indexOf("if (url.pathname === '/ws')"),
-      AGENT_SRC.indexOf("websocket: {"),
-    );
-    expect(upgradeBlock).not.toContain('spawnClaude(');
-    // Spawn must be invoked from the message handler (lazy on first byte).
-    const messageHandler = AGENT_SRC.slice(AGENT_SRC.indexOf('message(ws, raw)'));
-    expect(messageHandler).toContain('spawnClaude(');
-    expect(messageHandler).toContain('!session.spawned');
+    const upgrade = AGENT_SRC.indexOf("if (url.pathname === '/ws')");
+    const message = AGENT_SRC.indexOf('message(ws, raw)', upgrade);
+    const close = AGENT_SRC.indexOf('close(ws, code', message);
+    expect(upgrade).toBeGreaterThanOrEqual(0);
+    expect(message).toBeGreaterThan(upgrade);
+    expect(close).toBeGreaterThan(message);
+    expect(AGENT_SRC.slice(upgrade, message)).not.toMatch(/(?:spawnClaude|maybeSpawnPty)\(/);
+
+    const handler = AGENT_SRC.slice(message, close);
+    expect(handler).toMatch(/msg\?\.type === 'start'\) \{[^}]*maybeSpawnPty\(ws, session\)/);
+    expect(handler).toMatch(/if \(!session\.spawned\) \{\s*if \(!maybeSpawnPty\(ws, session\)\) return/);
+    const spawn = AGENT_SRC.slice(AGENT_SRC.indexOf('function maybeSpawnPty'), upgrade);
+    expect(spawn).toMatch(/if \(session\.spawned\) return true;\s*session\.spawned = true;[^}]*const proc = spawnClaude\(/);
   });
 
   test('process.on uncaughtException + unhandledRejection handlers exist', () => {

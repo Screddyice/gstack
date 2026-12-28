@@ -156,8 +156,9 @@ describe('sidepanel-terminal.js: eager auto-connect + injection API', () => {
 
   test('forceRestart helper closes ws, disposes xterm, returns to IDLE', () => {
     expect(TERM_JS).toContain('function forceRestart');
-    const fn = TERM_JS.slice(TERM_JS.indexOf('function forceRestart'));
-    expect(fn).toContain('ws && ws.close()');
+    const fn = TERM_JS.slice(TERM_JS.indexOf('async function forceRestart'), TERM_JS.indexOf('function repaintIfLive'));
+    expect(fn).toContain("ws.close(4001, 'intentional-restart')");
+    expect(fn).toContain('/pty-restart');
     expect(fn).toContain('term.dispose()');
     expect(fn).toContain('STATE.IDLE');
     expect(fn).toContain('tryAutoConnect()');
@@ -222,8 +223,14 @@ describe('cli.ts: sidebar-agent is no longer spawned', () => {
   });
 
   test('Terminal-agent spawn survives', () => {
-    expect(CLI_SRC).toContain('terminal-agent.ts');
-    expect(CLI_SRC).toMatch(/Bun\.spawn\(\['bun',\s*'run',\s*termAgentScript\]/);
+    const control = fs.readFileSync(path.join(import.meta.dir, '../src/terminal-agent-control.ts'), 'utf8');
+    for (const state of ['newState', 'respawned']) {
+      expect(CLI_SRC).toContain(`serverPort: ${state}.port`);
+    }
+    expect(CLI_SRC).toMatch(/spawnTerminalAgent\(\{\s*stateFile: config\.stateFile,\s*serverPort: newState\.port/);
+    expect(control).toContain("path.resolve(meta, 'terminal-agent.ts')");
+    expect(control).toContain('const script = opts.scriptPath || resolveTerminalAgentScript()');
+    expect(control).toContain(".spawn(['bun', 'run', script],");
   });
 });
 
