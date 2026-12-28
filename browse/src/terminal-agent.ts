@@ -21,6 +21,7 @@
  * `proc.terminal.write(buf)`; resize via `proc.terminal.resize(cols, rows)`.
  */
 import * as fs from 'fs';
+import { createTerminalGuard } from './terminal-guard';
 import * as path from 'path';
 import * as crypto from 'crypto';
 import { writeSecureFile, mkdirSecure } from './file-permissions';
@@ -315,7 +316,7 @@ function buildTabAwarenessHint(stateDir: string): string {
 }
 
 /** Spawn claude in a PTY. Returns null if claude not on PATH. */
-function spawnClaude(cols: number, rows: number, onData: (chunk: Buffer) => void) {
+function spawnClaude(cols: number, rows: number, onData: (chunk: Buffer) => void, onLeak: () => void) {
   const claudePath = findClaude();
   if (!claudePath) return null;
 
@@ -341,25 +342,36 @@ function spawnClaude(cols: number, rows: number, onData: (chunk: Buffer) => void
   const stateDir = path.dirname(STATE_FILE);
   const tabHint = buildTabAwarenessHint(stateDir);
 
-  const proc = (Bun as any).spawn([claudePath, '--append-system-prompt', tabHint], {
-    terminal: {
-      rows,
-      cols,
-      data(_terminal: any, chunk: Buffer) { onData(chunk); },
-    },
-    env,
-  });
-  return proc;
+  const guard = createTerminalGuard(onLeak);
+  try {
+    const proc = (Bun as any).spawn([claudePath, '--append-system-prompt', tabHint, '--settings', guard.settings], {
+      terminal: {
+        rows,
+        cols,
+        data(_terminal: any, chunk: Buffer) {
+          const safe = guard.output(chunk);
+          if (safe.length) onData(safe);
+        },
+      },
+      env,
+    });
+    proc.exited.then(guard.close, guard.close);
+    return proc;
+  } catch (error) {
+    guard.close();
+    throw error;
+  }
 }
 
 /** Cleanup a PTY session: SIGINT, then SIGKILL after 3s. */
 function disposeSession(session: PtySession): void {
-  try { session.proc?.terminal?.close?.(); } catch {}
-  if (session.proc?.pid) {
-    try { session.proc.kill?.('SIGINT'); } catch {}
+  const proc = session.proc;
+  try { proc?.terminal?.close?.(); } catch {}
+  if (proc?.pid) {
+    try { proc.kill?.('SIGINT'); } catch {}
     setTimeout(() => {
       try {
-        if (session.proc && !session.proc.killed) session.proc.kill?.('SIGKILL');
+        if (proc.exitCode == null) proc.kill?.('SIGKILL');
       } catch {}
     }, 3000);
   }
@@ -467,6 +479,9 @@ function maybeSpawnPty(ws: any, session: PtySession): boolean {
         try { session.liveWs.sendBinary(flush); } catch {}
       }
     }
+  }, () => {
+    try { session.liveWs?.close(4403, 'Terminal security check failed'); } catch {}
+    disposeSession(session);
   });
   if (!proc) {
     try {

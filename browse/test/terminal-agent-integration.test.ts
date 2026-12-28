@@ -10,7 +10,7 @@
  *   5. resize control message — terminal accepts and stays alive.
  *   6. close behavior — sending close terminates the PTY child.
  *
- * Uses /bin/bash via BROWSE_TERMINAL_BINARY override so CI doesn't need
+ * Uses a synthetic CLI via BROWSE_TERMINAL_BINARY override so CI doesn't need
  * the `claude` binary installed.
  */
 
@@ -20,7 +20,7 @@ import * as path from 'path';
 import * as os from 'os';
 
 const AGENT_SCRIPT = path.join(import.meta.dir, '../src/terminal-agent.ts');
-const BASH = '/bin/bash';
+
 
 let stateDir: string;
 let agentProc: any;
@@ -54,12 +54,30 @@ beforeAll(() => {
   const stateFile = path.join(stateDir, 'browse.json');
   // browse.json must exist so the agent's readBrowseToken doesn't throw.
   fs.writeFileSync(stateFile, JSON.stringify({ token: 'test-browse-token' }));
+  const fixture = path.join(stateDir, 'fixture-cli');
+  fs.writeFileSync(fixture, `#!/usr/bin/env bun
+const settings = JSON.parse(process.argv[process.argv.indexOf('--settings') + 1]);
+const child = Bun.spawn(['sh', '-c', settings.hooks.SessionStart[0].hooks[0].command], {
+  stdin: new Blob([JSON.stringify({hook_event_name: 'SessionStart'})]), stdout: 'pipe'
+});
+const start = await new Response(child.stdout).json();
+const marker = start.hookSpecificOutput.additionalContext.match(/CANARY-[A-F0-9]+/)[0];
+console.log('hook-ready');
+for await (const line of console) {
+  if (line === 'fixture-leak') {
+    process.stdout.write(marker.slice(0, 9));
+    await Bun.sleep(25);
+    process.stdout.write(marker.slice(9));
+  } else if (line === 'exit') break;
+  else if (line.startsWith('echo ')) console.log(line.slice(5));
+}
+`, { mode: 0o700 });
   agentProc = Bun.spawn(['bun', 'run', AGENT_SCRIPT], {
     env: {
       ...process.env,
       BROWSE_STATE_FILE: stateFile,
       BROWSE_SERVER_PORT: '0', // not used in this test
-      BROWSE_TERMINAL_BINARY: BASH,
+      BROWSE_TERMINAL_BINARY: fixture,
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -128,6 +146,29 @@ describe('terminal-agent: /ws gates', () => {
 });
 
 describe('terminal-agent: PTY round-trip via real WebSocket (Cookie auth)', () => {
+  test('split canary output closes the real socket without exposing a marker', async () => {
+    const cookie = 'fixture-only-guard-session-cookie';
+    expect((await grantToken(cookie)).status).toBe(200);
+    const ws = new WebSocket(`ws://127.0.0.1:${agentPort}/ws`, {
+      headers: { Origin: 'chrome-extension://test-extension-id', Cookie: `gstack_pty=${cookie}` },
+    } as any);
+    ws.binaryType = 'arraybuffer';
+    let text = '';
+    try {
+      const code = await new Promise<number>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('guard did not close socket')), 5000);
+        ws.onopen = () => ws.send(new TextEncoder().encode('fixture-leak\n'));
+        ws.onmessage = event => {
+          if (typeof event.data !== 'string') text += new TextDecoder().decode(event.data);
+        };
+        ws.onclose = event => { clearTimeout(timer); resolve(event.code); };
+      });
+      expect(code).toBe(4403);
+      expect(text).toContain('hook-ready');
+      expect(text).not.toContain('CANARY-');
+    } finally { ws.close(); }
+  }, 8000);
+
   test('binary writes go to PTY stdin, output streams back', async () => {
     const cookie = 'rt-token-must-be-at-least-seventeen-chars-long';
     const granted = await grantToken(cookie);
@@ -158,7 +199,7 @@ describe('terminal-agent: PTY round-trip via real WebSocket (Cookie auth)', () =
 
     ws.addEventListener('close', () => { closed = true; });
 
-    // Lazy-spawn trigger: any binary frame causes the agent to spawn /bin/bash.
+    // Lazy-spawn trigger: any binary frame causes the agent to spawn the fixture.
     ws.send(new TextEncoder().encode('echo hello-pty-world\nexit\n'));
 
     // Wait up to 5s for output and shutdown.
