@@ -5,8 +5,8 @@
  *
  * Uses Playwright + BrowserManager. The extension sidepanel is loaded via
  * file:// with a stubbed window.fetch that simulates the browse server
- * returning /health + /sidebar-chat responses. We inject security_event
- * entries via the stubbed /sidebar-chat response and assert:
+ * returning /health responses. We inject security_event
+ * entries via the terminal security event and assert:
  *
  *   * Banner renders (display: block, not display: none)
  *   * Title + subtitle text reflects domain + layer
@@ -87,6 +87,11 @@ async function installStubsBeforeLoad(page: Page, scenario: {
       close() {}
     };
 
+    window.addEventListener('load', () => {
+      for (const detail of params.securityEntries || []) {
+        document.dispatchEvent(new CustomEvent('gstack:security-block', { detail }));
+      }
+    });
     // Stub fetch.
     const scenarioRef = params;
     const origFetch = window.fetch;
@@ -101,21 +106,6 @@ async function installStubsBeforeLoad(page: Page, scenario: {
           session: null,
           security: scenarioRef.healthSecurity ?? { status: 'degraded', layers: {}, lastUpdated: '' },
         }), { status: 200, headers: { 'Content-Type': 'application/json' } });
-      }
-      if (url.includes('/sidebar-chat')) {
-        return new Response(JSON.stringify({
-          entries: scenarioRef.securityEntries ?? [],
-          total: (scenarioRef.securityEntries ?? []).length,
-          agentStatus: 'idle',
-          activeTabId: 1,
-          security: scenarioRef.healthSecurity ?? { status: 'degraded', layers: {} },
-        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
-      }
-      if (url.includes('/sidebar-tabs')) {
-        return new Response(JSON.stringify({ tabs: [] }), { status: 200 });
-      }
-      if (url.includes('/sidebar-activity')) {
-        return new Response('{}', { status: 200 });
       }
       // Fall through for anything else we didn't scenario.
       if (typeof origFetch === 'function') return origFetch(input, init);
@@ -210,8 +200,7 @@ describe('sidepanel security DOM', () => {
     });
     await page.goto(SIDEPANEL_URL);
 
-    // The banner should become visible once /sidebar-chat poll delivers the
-    // security_event entry and addChatEntry routes it to showSecurityBanner.
+    // Terminal security events must render without chat polling.
     await page.waitForSelector('#security-banner', { state: 'visible', timeout: 5000 });
     const displayed = await page.$eval('#security-banner', (el) =>
       window.getComputedStyle(el).display !== 'none',
