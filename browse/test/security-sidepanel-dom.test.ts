@@ -4,7 +4,7 @@
  * a real Chromium.
  *
  * Uses Playwright + BrowserManager. The extension sidepanel is loaded via
- * file:// with a stubbed window.fetch that simulates the browse server
+ * a loopback HTTP server with a stubbed window.fetch that simulates the browse server
  * returning /health responses. We inject security_event
  * entries via the terminal security event and assert:
  *
@@ -28,7 +28,8 @@ import * as path from 'path';
 import { chromium, type Browser, type Page } from 'playwright';
 
 const EXTENSION_DIR = path.resolve(import.meta.dir, '..', '..', 'extension');
-const SIDEPANEL_URL = `file://${EXTENSION_DIR}/sidepanel.html`;
+let sidepanelUrl: string;
+let fixture: ReturnType<typeof Bun.serve> | undefined;
 
 /**
  * Eager check — does Playwright have chromium installed on disk?
@@ -79,7 +80,7 @@ async function installStubsBeforeLoad(page: Page, scenario: {
       },
     };
 
-    // Stub EventSource — connectSSE() throws without this because file://
+    // Stub EventSource — connectSSE() throws without this because a loopback HTTP server
     // can't actually open an SSE connection to http://127.0.0.1.
     (window as any).EventSource = class {
       constructor() {}
@@ -118,10 +119,24 @@ let browser: Browser | null = null;
 
 beforeAll(async () => {
   if (!CHROMIUM_AVAILABLE) return;
+  const assets = new Set([
+    'sidepanel.html', 'sidepanel.css', 'sidepanel.js', 'sidepanel-terminal.js',
+    'lib/xterm.js', 'lib/xterm.css', 'lib/xterm-addon-fit.js',
+  ]);
+  fixture = Bun.serve({
+    hostname: '127.0.0.1', port: 0,
+    fetch(request) {
+      const name = new URL(request.url).pathname.slice(1);
+      if (request.method !== 'GET' || !assets.has(name)) return new Response(null, { status: 404 });
+      return new Response(Bun.file(path.join(EXTENSION_DIR, name)));
+    },
+  });
+  sidepanelUrl = new URL('/sidepanel.html', fixture.url).href;
   browser = await chromium.launch({ headless: true });
 }, 30000);
 
 afterAll(async () => {
+  fixture?.stop(true);
   if (browser) {
     try { await browser.close(); } catch {}
   }
@@ -137,7 +152,7 @@ describe('sidepanel security DOM', () => {
         layers: { testsavant: 'ok', transcript: 'ok', canary: 'ok' },
       },
     });
-    await page.goto(SIDEPANEL_URL);
+    await page.goto(sidepanelUrl);
     // sidepanel.js updates the shield after the first /health call
     // succeeds. Give it a tick.
     await page.waitForFunction(
@@ -161,7 +176,7 @@ describe('sidepanel security DOM', () => {
         layers: { testsavant: 'off', transcript: 'ok', canary: 'ok' },
       },
     });
-    await page.goto(SIDEPANEL_URL);
+    await page.goto(sidepanelUrl);
     await page.waitForFunction(
       () => document.getElementById('security-shield')?.getAttribute('data-status') === 'degraded',
       { timeout: 5000 },
@@ -198,7 +213,7 @@ describe('sidepanel security DOM', () => {
       },
       securityEntries: [securityEntry],
     });
-    await page.goto(SIDEPANEL_URL);
+    await page.goto(sidepanelUrl);
 
     // Terminal security events must render without chat polling.
     await page.waitForSelector('#security-banner', { state: 'visible', timeout: 5000 });
@@ -246,7 +261,7 @@ describe('sidepanel security DOM', () => {
       healthSecurity: { status: 'protected', layers: { testsavant: 'ok', transcript: 'ok', canary: 'ok' } },
       securityEntries: [entry],
     });
-    await page.goto(SIDEPANEL_URL);
+    await page.goto(sidepanelUrl);
     await page.waitForSelector('#security-banner', { state: 'visible', timeout: 5000 });
 
     // Initially collapsed
@@ -291,7 +306,7 @@ describe('sidepanel security DOM', () => {
       healthSecurity: { status: 'protected', layers: { testsavant: 'ok', transcript: 'ok', canary: 'ok' } },
       securityEntries: [entry],
     });
-    await page.goto(SIDEPANEL_URL);
+    await page.goto(sidepanelUrl);
     await page.waitForSelector('#security-banner', { state: 'visible', timeout: 5000 });
 
     // Hit Escape — should hide the banner
@@ -329,7 +344,7 @@ describe('sidepanel security DOM', () => {
       healthSecurity: { status: 'protected', layers: { testsavant: 'ok', transcript: 'ok', canary: 'ok' } },
       securityEntries: [entry],
     });
-    await page.goto(SIDEPANEL_URL);
+    await page.goto(sidepanelUrl);
     await page.waitForSelector('#security-banner', { state: 'visible', timeout: 5000 });
 
     await page.click('#security-banner-close');
