@@ -69,11 +69,11 @@ beforeAll(async () => {
   await handleWriteCommand('goto', [boardUrl], bm);
 });
 
-afterAll(() => {
+afterAll(async () => {
   try { server.stop(); } catch {}
   fs.rmSync(tmpDir, { recursive: true, force: true });
-  setTimeout(() => process.exit(0), 500);
-});
+  await bm?.close();
+}, 15000);
 
 // ─── DOM Structure ──────────────────────────────────────────────
 

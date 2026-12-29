@@ -42,10 +42,10 @@ beforeAll(async () => {
   // The test needs to start a server. Let's use the existing server infrastructure.
 });
 
-afterAll(() => {
+afterAll(async () => {
   try { testServer.server.stop(); } catch {}
-  setTimeout(() => process.exit(0), 500);
-});
+  await bm?.close();
+}, 15000);
 
 // We need a running browse server for HTTP tests.
 // The commands.test.ts tests call handlers directly, but batch tests need the HTTP endpoint.

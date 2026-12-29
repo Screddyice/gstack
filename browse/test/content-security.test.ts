@@ -460,10 +460,10 @@ describe('Hidden element stripping', () => {
     await bm.launch();
   });
 
-  afterAll(() => {
+  afterAll(async () => {
     try { testServer.server.stop(); } catch {}
-    setTimeout(() => process.exit(0), 500);
-  });
+    await bm?.close();
+  }, 15000);
 
   test('detects CSS-hidden elements on injection-hidden page', async () => {
     const page = bm.getPage();
