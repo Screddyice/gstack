@@ -115,7 +115,7 @@ export function readPidCmdline(pid: number): string {
 export function isOurXvfb(pid: number, recordedStartTime: string): boolean {
   if (!pid || !recordedStartTime) return false;
   const cmdline = readPidCmdline(pid);
-  if (!cmdline.toLowerCase().includes('xvfb')) return false;
+  if (!/(?:^|\/)Xvfb$/.test(cmdline.split(/\s+/, 1)[0])) return false;
   const currentStart = readPidStartTime(pid);
   if (!currentStart) return false;
   return currentStart === recordedStartTime;
