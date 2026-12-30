@@ -362,14 +362,15 @@ describeIfSwift('swift build invariants', () => {
     }
     expect(build.status).toBe(0);
 
-    // Step 2: locate the built object file(s). SwiftPM puts .build artifacts
-    // under .build/<triple>/release/.
+    // Step 2: locate the built object file(s). SwiftPM uses release/ with the native
+    // builder and Release/ with the Xcode build system.
     const oFiles = spawnSync('find', [
       join(FIXTURE_PATH, '.build'),
-      '-path', '*/release/*',
+      '-ipath', '*/release/*',
       '-name', '*.o',
       '-path', '*DebugBridge*',
     ], { stdio: 'pipe' });
+    expect(oFiles.status).toBe(0);
     const files = (oFiles.stdout?.toString() ?? '').trim().split('\n').filter(Boolean);
     expect(files.length).toBeGreaterThan(0);
 
@@ -377,6 +378,7 @@ describeIfSwift('swift build invariants', () => {
     const forbidden = ['StateServer', 'handleRequest', 'sessionAcquire', 'authRotate', 'snapshotGet'];
     for (const f of files) {
       const nm = spawnSync('nm', ['-j', f], { stdio: 'pipe' });
+      expect(nm.status).toBe(0);
       const syms = nm.stdout?.toString() ?? '';
       for (const tok of forbidden) {
         if (syms.includes(tok)) {
