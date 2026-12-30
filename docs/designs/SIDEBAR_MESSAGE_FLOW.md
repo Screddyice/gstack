@@ -116,12 +116,23 @@ access.
 
 ## Threat model
 
-The Terminal pane **bypasses the prompt-injection security stack** on
-purpose — the user is typing directly to claude, there's no untrusted
-page content in the loop. Trust source is the keyboard, same as any
-local terminal.
+Each terminal starts Claude Code with process-scoped command hooks. A private
+Unix socket under a mode-0700 temporary directory connects those hooks to the
+terminal agent. No new network listener or user settings file is required.
+The SessionStart hook supplies a fresh canary. Prompt submissions, tool
+arguments, tool results, failures and final replies are checked for that marker.
+A match closes the terminal. The PTY output filter runs before the WebSocket
+and replay buffer, including when a marker spans frames or color sequences.
 
-That trust assumption is load-bearing on three transport guarantees:
+Prompts and tools also use URL checks and the local classification sidecar.
+The shared verdict policy distinguishes user prompts from tool results.
+A block denies the call or stops the current turn. A warning is shown locally. The
+terminal reports degraded scanning if the classifier is unavailable. No
+external transcript judge is invoked. Post-tool checks cannot undo a completed
+action. These controls depend on Claude Code honoring command hooks. They
+do not sandbox other processes running as the same OS user.
+
+Transport protections remain required.
 
 1. **Local-only listener.** terminal-agent.ts binds `127.0.0.1` only.
    The dual-listener tunnel surface (server.ts `TUNNEL_PATHS`) does

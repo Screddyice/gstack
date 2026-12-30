@@ -299,6 +299,15 @@
    * the buffer flash is minimal — RIS clears it cleanly just before the
    * replay arrives.
    */
+  function endOnSecurityClose(code) {
+    if (code !== 4403) return false;
+    currentSessionId = null;
+    autoConnectAborted = true;
+    setState(STATE.ENDED);
+    document.dispatchEvent(new CustomEvent('gstack:security-block', { detail: { layer: 'canary' } }));
+    return true;
+  }
+
   function openReattachWebSocket(terminalPort, attachToken, sessionId) {
     currentSessionId = sessionId || null;
     try { window.gstackPtySession = currentSessionId; } catch {}
@@ -364,6 +373,7 @@
       // prevent runaway recursion (ENDED short-circuits the next loop).
       if (state !== STATE.LIVE) return;
       const code = (ev && (ev.code ?? 1006)) || 1006;
+      if (endOnSecurityClose(code)) return;
       const intentional = code === 1000 || code === 4001 || code === 4404;
       if (intentional || !currentSessionId) {
         setState(intentional ? STATE.ENDED : STATE.ENDED);
@@ -679,6 +689,7 @@
       // within the 60s server-side detach window, provided we still
       // have a sessionId to match against.
       const code = (ev && (ev.code ?? 1006)) || 1006;
+      if (endOnSecurityClose(code)) return;
       const intentional = code === 1000 || code === 4001 || code === 4404;
       if (state === STATE.LIVE && !intentional && currentSessionId) {
         startReattachLoop(currentSessionId);
@@ -885,6 +896,7 @@
       // within the 60s server-side detach window, provided we still
       // have a sessionId to match against.
       const code = (ev && (ev.code ?? 1006)) || 1006;
+      if (endOnSecurityClose(code)) return;
       const intentional = code === 1000 || code === 4001 || code === 4404;
       if (state === STATE.LIVE && !intentional && currentSessionId) {
         startReattachLoop(currentSessionId);

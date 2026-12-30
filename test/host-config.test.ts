@@ -1,3 +1,4 @@
+import { tmpdir } from 'node:os';
 /**
  * Host config system tests — 100% coverage of host-config.ts, hosts/index.ts,
  * host-config-export.ts, and golden-file regression checks.
@@ -401,11 +402,18 @@ describe('host-config-export.ts CLI', () => {
     expect(exitCode).toBe(1);
   });
 
-  test('detect finds claude (since we are running in claude)', () => {
-    const { stdout, exitCode } = run('detect');
-    expect(exitCode).toBe(0);
-    // claude binary should be on PATH in this environment
-    expect(stdout).toContain('claude');
+  test('detect finds claude on PATH', () => {
+    const dir = fs.mkdtempSync(path.join(tmpdir(), 'host-detect-'));
+    try {
+      fs.writeFileSync(path.join(dir, 'claude'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+      const result = Bun.spawnSync(['bun', 'run', EXPORT_SCRIPT, 'detect'], {
+        cwd: ROOT, env: { ...process.env, PATH: dir + path.delimiter + process.env.PATH },
+      });
+      expect(result.exitCode).toBe(0);
+      expect(result.stdout.toString()).toContain('claude');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test('unknown command exits 1', () => {

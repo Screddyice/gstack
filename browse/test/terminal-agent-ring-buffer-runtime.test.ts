@@ -139,7 +139,7 @@ describe('lease lifecycle interplay (via pty-session-lease)', () => {
   // Cross-module behavior: lease + ring buffer are both per-session.
   // This catches the case where a refactor accidentally couples them.
   test('lease registry is independent of ring buffer state', async () => {
-    const { mintLease, validateLease, __resetLeases } = await import('../src/pty-session-lease');
+    const { mintLease, validateLease, revokeLease, __resetLeases } = await import('../src/pty-session-lease');
     __resetLeases();
     const a = mintLease();
     const b = mintLease();
@@ -148,7 +148,12 @@ describe('lease lifecycle interplay (via pty-session-lease)', () => {
     const vb = validateLease(b.sessionId);
     expect(va.ok && vb.ok).toBe(true);
     if (va.ok && vb.ok) {
-      expect(va.expiresAt).toBe(vb.expiresAt);
+      expect(va.expiresAt).toBe(a.expiresAt);
+      expect(vb.expiresAt).toBe(b.expiresAt);
+      revokeLease(a.sessionId);
+      expect(validateLease(a.sessionId).ok).toBe(false);
+      expect(validateLease(b.sessionId)).toEqual(vb);
+      revokeLease(b.sessionId);
     }
   });
 });

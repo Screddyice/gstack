@@ -1000,8 +1000,8 @@ inspectorSendBtn.addEventListener('click', async () => {
   // Pre-scan via /pty-inject-scan before injection (D6, closes #1370).
   // gstackScanForPTYInject is async; gstackInjectToTerminal stays sync.
   const verdict = await window.gstackScanForPTYInject?.(message + '\n', 'inspector-send');
-  if (verdict?.verdict === 'BLOCK') {
-    console.warn('[gstack sidebar] Inspector send BLOCKED by /pty-inject-scan:', verdict.reasons);
+  if (verdict?.verdict === 'BLOCK' || !['PASS', 'WARN'].includes(verdict?.verdict)) {
+    console.warn('[gstack sidebar] Inspector send BLOCKED by /pty-inject-scan:', verdict?.reasons);
     return;
   }
   if (verdict?.verdict === 'WARN') {
@@ -1043,8 +1043,8 @@ async function runCleanup(...buttons) {
   // the invariant test in test/extension-pty-inject-invariant.test.ts
   // confirms every call site goes through gstackScanForPTYInject first.
   const verdict = await window.gstackScanForPTYInject?.(cleanupPrompt + '\n', 'cleanup-button');
-  if (verdict?.verdict === 'BLOCK') {
-    console.warn('[gstack sidebar] Cleanup BLOCKED by /pty-inject-scan:', verdict.reasons);
+  if (verdict?.verdict === 'BLOCK' || !['PASS', 'WARN'].includes(verdict?.verdict)) {
+    console.warn('[gstack sidebar] Cleanup BLOCKED by /pty-inject-scan:', verdict?.reasons);
     setTimeout(() => buttons.forEach(b => b?.classList.remove('loading')), 200);
     return;
   }
@@ -1149,12 +1149,93 @@ async function connectInspectorSSE() {
 // ─── Server Discovery ───────────────────────────────────────────
 
 function setActionButtonsEnabled(enabled) {
-  const btns = document.querySelectorAll('.quick-action-btn, .inspector-action-btn');
+  const btns = document.querySelectorAll('.quick-action-btn, .inspector-action-btn, .terminal-toolbar-btn:not(#terminal-restart-now)');
   btns.forEach(btn => {
     btn.disabled = !enabled;
     btn.classList.toggle('disabled', !enabled);
   });
 }
+
+function hideSecurityBanner() {
+  const banner = document.getElementById('security-banner');
+  if (banner) banner.style.display = 'none';
+}
+// Shield icon state update — consumes /health.security.status.
+// status ∈ { 'protected', 'degraded', 'inactive' }.
+// 'protected' = all layers ok. 'degraded' = at least one ML layer off or failed
+//   (sidebar still defended by canary + architectural controls).
+// 'inactive' = security module crashed — only architectural controls active.
+const SHIELD_LABELS = {
+  protected: { label: 'SEC', aria: 'Security status: protected' },
+  degraded:  { label: 'SEC', aria: 'Security status: degraded (some layers offline)' },
+  inactive:  { label: 'SEC', aria: 'Security status: inactive (architectural controls only)' },
+};
+function updateSecurityShield(securityState) {
+  const shield = document.getElementById('security-shield');
+  const labelEl = document.getElementById('security-shield-label');
+  if (!shield || !securityState) return;
+  const status = securityState.status || 'inactive';
+  const info = SHIELD_LABELS[status] || SHIELD_LABELS.inactive;
+  shield.setAttribute('data-status', status);
+  shield.setAttribute('aria-label', info.aria);
+  shield.style.display = 'inline-flex';
+  if (labelEl) labelEl.textContent = info.label;
+  // Hover tooltip gives layer-level detail for debugging.
+  if (securityState.layers) {
+    const parts = Object.entries(securityState.layers).map(([k, v]) => `${k}:${v}`);
+    shield.setAttribute('title', `Security — ${status}\n${parts.join('\n')}`);
+  } else {
+    shield.setAttribute('title', `Security — ${status}`);
+  }
+}
+
+// Wire up banner interactivity once on load
+document.addEventListener('DOMContentLoaded', () => {
+  const closeBtn = document.getElementById('security-banner-close');
+  const expandBtn = document.getElementById('security-banner-expand');
+  const banner = document.getElementById('security-banner');
+  if (closeBtn) {
+    closeBtn.addEventListener('click', hideSecurityBanner);
+  }
+  if (expandBtn) {
+    expandBtn.addEventListener('click', () => {
+      const details = document.getElementById('security-banner-details');
+      const chevron = banner && banner.querySelector('.security-banner-chevron');
+      if (!details) return;
+      const open = !details.hidden;
+      details.hidden = open;
+      expandBtn.setAttribute('aria-expanded', String(!open));
+      if (chevron) chevron.style.transform = open ? 'rotate(0deg)' : 'rotate(180deg)';
+    });
+  }
+  // Escape dismisses the banner (a11y)
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && banner && banner.style.display !== 'none') {
+      hideSecurityBanner();
+    }
+  });
+});
+
+// Only structured status is rendered. Never display terminal output or the marker.
+document.addEventListener('gstack:security-block', ({ detail }) => {
+  const banner = document.getElementById('security-banner');
+  const layers = document.getElementById('security-banner-layers');
+  if (!banner || !layers) return;
+  const domain = detail?.domain ? ' from ' + detail.domain : '';
+  document.getElementById('security-banner-subtitle').textContent = 'Possible prompt injection detected' + domain;
+  layers.replaceChildren();
+  for (const signal of [detail, ...(detail?.signals || [])]) {
+    if (!signal?.layer) continue;
+    const row = document.createElement('div');
+    row.className = 'security-banner-layer';
+    const score = Number.isFinite(signal.confidence) ? ' ' + Math.round(100 * signal.confidence) + '%' : '';
+    row.textContent = signal.layer + score;
+    layers.appendChild(row);
+  }
+  document.getElementById('security-banner-expand').setAttribute('aria-expanded', 'false');
+  document.getElementById('security-banner-details').hidden = true;
+  banner.style.display = 'block';
+});
 
 function updateConnection(url, token) {
   const wasConnected = !!serverUrl;
@@ -1288,6 +1369,11 @@ async function tryConnect() {
       `token: yes\nStarting SSE + chat polling...`
     );
     updateConnection(`http://127.0.0.1:${port}`, resp.token);
+    const connectedUrl = serverUrl;
+    fetch(connectedUrl + '/health', { signal: AbortSignal.timeout(3000) })
+      .then(r => r.ok ? r.json() : null)
+      .then(data => { if (connectedUrl === serverUrl) updateSecurityShield(data?.security); })
+      .catch(() => { if (connectedUrl === serverUrl) updateSecurityShield({ status: 'inactive' }); });
     return;
   }
 
@@ -1310,9 +1396,7 @@ async function tryConnect() {
           `token: yes (from /health)\nStarting SSE + activity feed...`
         );
         updateConnection(`http://127.0.0.1:${port}`, data.token);
-        // The SEC shield used to drive off /health.security via the chat
-        // path's classifier; with the chat path ripped, the indicator is
-        // not driven yet. Leaving the shield element hidden by default.
+        updateSecurityShield(data.security);
         return;
       }
       setLoadingStatus(

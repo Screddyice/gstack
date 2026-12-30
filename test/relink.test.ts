@@ -25,7 +25,7 @@ function run(cmd: string, env: Record<string, string> = {}, expectFail = false):
   try {
     return execSync(cmd, {
       cwd: ROOT,
-      env: { ...process.env, GSTACK_STATE_DIR: tmpDir, ...env },
+      env: { ...process.env, GSTACK_STATE_ROOT: tmpDir, GSTACK_HOME: tmpDir, GSTACK_STATE_DIR: tmpDir, ...env },
       encoding: 'utf-8',
       timeout: 10000,
       stdio: ['pipe', 'pipe', 'pipe'],
