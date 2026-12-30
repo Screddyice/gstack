@@ -421,7 +421,15 @@ export async function handleMetaCommand(
     }
 
     case 'stop': {
-      await shutdown();
+      // shutdown exits the process. Let Bun send the command response first
+      // so the CLI does not treat an intentional stop as a crash and restart.
+      setImmediate(async () => {
+        try {
+          await shutdown();
+        } catch (error) {
+          console.error('[browse] Shutdown failed:', error);
+        }
+      });
       return 'Server stopped';
     }
 
